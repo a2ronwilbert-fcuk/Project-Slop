@@ -12,6 +12,7 @@ import type { ErpUIMessage } from "@/lib/agent/types"
 import { formatIDR } from "@/lib/format"
 import { AGENT_OPEN_EVENT } from "./agent-events"
 import { Markdown } from "./markdown"
+import { StockApprovalCard, CancelOrderCard } from "./approval-cards"
 import { InvoiceCommittedCard, InvoiceConfirmCard } from "./invoice-confirm-card"
 
 const SUGGESTIONS = [
@@ -22,7 +23,7 @@ const SUGGESTIONS = [
 ]
 
 /** Tools whose success changes data shown on the current page. */
-const MUTATING_TOOLS = new Set(["tool-restock_product", "tool-adjust_stock", "tool-confirm_invoice"])
+const MUTATING_TOOLS = new Set(["tool-restock_product", "tool-adjust_stock", "tool-confirm_invoice", "tool-cancel_order"])
 
 export function AgentDrawer() {
   const router = useRouter()
@@ -158,6 +159,14 @@ export function AgentDrawer() {
               {error && (
                 <div className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
                   {parseError(error)}
+                  {parseError(error).startsWith("Your session") && (
+                    <>
+                      {" "}
+                      <a href="/login" className="font-medium underline underline-offset-2">
+                        Sign in again
+                      </a>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -208,6 +217,8 @@ export function AgentDrawer() {
 function parseError(error: Error) {
   try {
     const parsed = JSON.parse(error.message)
+    if (parsed?.error === "Unauthorized")
+      return "Your session has expired or you were signed out (signing out in another tab ends all sessions)."
     if (parsed?.error) return String(parsed.error)
   } catch {}
   return error.message || "Something went wrong."
@@ -238,6 +249,7 @@ const TOOL_LABEL: Record<string, { running: string; failed: string }> = {
   "tool-get_orders": { running: "Fetching orders…", failed: "Order lookup failed" },
   "tool-restock_product": { running: "Restocking…", failed: "Restock failed" },
   "tool-adjust_stock": { running: "Adjusting stock…", failed: "Adjustment failed" },
+  "tool-cancel_order": { running: "Cancelling order…", failed: "Cancellation failed" },
   "tool-prepare_invoice": { running: "Preparing invoice draft…", failed: "Draft failed" },
 }
 
@@ -275,29 +287,77 @@ function PartView({ part, onApproval }: { part: Part; onApproval: ApprovalFn }) 
       }
       return null
 
-    case "tool-restock_product":
-      if (part.state === "output-available")
-        return (
-          <ToolLine
-            label={`Restocked ${part.output.sku_code}`}
-            detail={`+${part.output.added} → ${part.output.stock_qty} ${part.output.unit}`}
-          />
-        )
-      break
+    case "tool-restock_product": {
+      const input = part.state === "approval-requested" ? part.input : undefined
+      return (
+        <WriteTool
+          part={part}
+          onApproval={onApproval}
+          verb={{ running: "Restocking…", denied: "Restock cancelled — nothing was written", failed: "Restock failed" }}
+          card={(approve, deny) => (
+            input && <StockApprovalCard input={{ kind: "restock", ...input }} onApprove={approve} onDeny={deny} />
+          )}
+          done={
+            part.state === "output-available" ? (
+              <ToolLine
+                label={`Restocked ${part.output.sku_code}`}
+                detail={`+${part.output.added} → ${part.output.stock_qty} ${part.output.unit}`}
+              />
+            ) : null
+          }
+        />
+      )
 
-    case "tool-adjust_stock":
-      if (part.state === "output-available") {
-        const o = part.output
-        if ("unchanged" in o)
-          return <ToolLine label={`${o.sku_code} already at ${o.stock_qty}`} detail="No adjustment needed" />
-        return (
-          <ToolLine
-            label={`Adjusted ${o.sku_code}`}
-            detail={`${o.stock_before} → ${o.stock_qty} ${o.unit} (${o.change > 0 ? "+" : ""}${o.change}) · ${o.reason}`}
-          />
-        )
-      }
-      break
+    }
+
+    case "tool-adjust_stock": {
+      const input = part.state === "approval-requested" ? part.input : undefined
+      return (
+        <WriteTool
+          part={part}
+          onApproval={onApproval}
+          verb={{ running: "Adjusting stock…", denied: "Adjustment cancelled — nothing was written", failed: "Adjustment failed" }}
+          card={(approve, deny) => (
+            input && <StockApprovalCard input={{ kind: "adjust", ...input }} onApprove={approve} onDeny={deny} />
+          )}
+          done={
+            part.state === "output-available" ? (
+              "unchanged" in part.output ? (
+                <ToolLine label={`${part.output.sku_code} already at ${part.output.stock_qty}`} detail="No adjustment needed" />
+              ) : (
+                <ToolLine
+                  label={`Adjusted ${part.output.sku_code}`}
+                  detail={`${part.output.stock_before} → ${part.output.stock_qty} ${part.output.unit} (${part.output.change > 0 ? "+" : ""}${part.output.change}) · ${part.output.reason}`}
+                />
+              )
+            ) : null
+          }
+        />
+      )
+
+    }
+
+    case "tool-cancel_order": {
+      const input = part.state === "approval-requested" ? part.input : undefined
+      return (
+        <WriteTool
+          part={part}
+          onApproval={onApproval}
+          verb={{ running: "Cancelling order…", denied: "Cancellation declined — order unchanged", failed: "Cancellation failed" }}
+          card={(approve, deny) => (
+            input && <CancelOrderCard orderNumber={input.order_number} onApprove={approve} onDeny={deny} />
+          )}
+          done={
+            part.state === "output-available" ? (
+              <ToolLine
+                label={`Cancelled ${part.output.order_number}`}
+                detail={`was ${part.output.previous_status} · stock returned, invoice voided`}
+              />
+            ) : null
+          }
+        />
+      )
+    }
 
     case "tool-prepare_invoice":
       if (part.state === "output-available") {
@@ -334,6 +394,45 @@ function PartView({ part, onApproval }: { part: Part; onApproval: ApprovalFn }) 
     return <ToolLine icon="error" label={TOOL_LABEL[part.type].failed} detail={part.errorText} />
   if (part.state === "input-streaming" || part.state === "input-available")
     return <ToolLine running label={TOOL_LABEL[part.type].running} />
+  return null
+}
+
+type WritePart = { state: string; approval?: { id: string }; errorText?: string }
+
+/** Approval lifecycle shared by the stock / cancel write tools (confirm_invoice has its own cards). */
+function WriteTool({
+  part,
+  onApproval,
+  verb,
+  card,
+  done,
+}: {
+  part: WritePart
+  onApproval: ApprovalFn
+  verb: { running: string; denied: string; failed: string }
+  card: (approve: () => void, deny: () => void) => React.ReactNode
+  done: React.ReactNode
+}) {
+  switch (part.state) {
+    case "input-streaming":
+    case "input-available":
+      return <ToolLine running label={verb.running} />
+    case "approval-requested": {
+      const id = part.approval!.id
+      return card(
+        () => onApproval({ id, approved: true }),
+        () => onApproval({ id, approved: false, reason: "User cancelled" }),
+      )
+    }
+    case "approval-responded":
+      return <ToolLine running label={verb.running} />
+    case "output-available":
+      return done
+    case "output-denied":
+      return <ToolLine icon="denied" label={verb.denied} />
+    case "output-error":
+      return <ToolLine icon="error" label={verb.failed} detail={part.errorText} />
+  }
   return null
 }
 

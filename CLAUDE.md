@@ -39,6 +39,15 @@
 - **No public sign-up.** RLS policies are blanket `authenticated`, so accounts are admin-created
   only. Don't re-add a sign-up flow without first adding a staff allowlist to RLS.
 
+- **Every restricted write needs a UI path.** When you lock a write down at the DB (revoke/RPC-only),
+  add the matching UI/agent action in the same change — a user must always be able to undo a
+  human mistake (e.g. `Adjust stock` dialog + `adjust_stock` agent tool, both → `adjust_stock` RPC).
+- **Dialog forms with modes/inputs must mount fresh on open** (render the form component only while
+  open, keyed by record) — stale state can turn "set to N" into "add N".
+- **Auth:** sign out with `scope: "local"`; the supabase-js default `global` kills every session of the account.
+- **Chat token budget:** Groq free tier is 8k tokens/min; keep tool outputs small (`check_inventory`
+  defaults to 15 rows). A "Groq rate limit" error is quota, not a bug in the app's auth.
+
 ## Token / Workflow Rules
 - Never scan the whole repo when the target files are known. Open the specific files directly.
 - Log every completed fix in `docs/BACKLOG.md` (move the item to **Done** with date + file refs).
@@ -53,3 +62,16 @@
   guarded order status with stock return on cancel). 8 P2 left in backlog. Verified OK: no
   service-role key in `src/`, `stock_qty >= 0` CHECK, RPC row locks, `customer_stats` is
   `security_invoker`. DB fixes were verified in rolled-back transactions; build passes.
+- **2026-12-02 (run 2)** — QA (haiku, QA test account) verified the chat drawer: "ubah stok … jadi X"
+  → `adjust_stock` set-to (not +X), over-reduction rejected cleanly, ambiguous input → clarifying
+  question, test stock restored. Found and fixed P1-3 (multi-word search, now word-AND via
+  `tokenSearchFilters`). P1-4 (Groq 429s) mitigated with retries, still open pending quota
+  check. New P2: agent leaks tool names / mislabels category. Search rule: never use a single
+  contiguous `ilike %phrase%` for user-typed names; use `tokenSearchFilters`.
+- **2026-12-02 (run 3, user-driven)** — User reported: can't reduce stock in UI, unclear "Min",
+  agent runs out of tokens, chat shows "Unauthorized". All four were real gaps my earlier QA missed
+  because it tested what I built, not how it's used. Fixed: UI Adjust stock dialog, "Min stock"
+  label/helper, signOut scope local + clear 401 message, token-cheaper `check_inventory`. Verified
+  order/tax/invoice math and stock↔log reconciliation with SQL (all correct). Lesson: audit
+  user flows end-to-end (including "undo a mistake") and use SQL integrity checks, not only
+  the happy path of new code.

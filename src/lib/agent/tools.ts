@@ -2,7 +2,7 @@ import "server-only"
 import { tool, type InferUITools } from "ai"
 import { z } from "zod"
 import { createClient } from "@/lib/supabase/server"
-import { quoteOrder, sanitizeSearch } from "@/lib/data"
+import { quoteOrder, sanitizeSearch, tokenSearchFilters } from "@/lib/data"
 import { TAX_RATE } from "@/lib/format"
 import { ORDER_STATUSES } from "@/lib/types"
 
@@ -18,21 +18,28 @@ export function createErpTools(supabase: Supabase) {
       description:
         "Look up products and stock levels. Search by SKU code, name or category. Use low_stock_only to list items at or below their minimum stock.",
       inputSchema: z.object({
-        query: z.string().optional().describe("SKU code, product name or category fragment"),
+        query: z.string().max(80).optional().describe("SKU code, product name or category fragment"),
         low_stock_only: z.boolean().optional(),
+        limit: z.number().int().min(1).max(50).optional().describe("Max rows (default 15). Narrow the query instead of raising it."),
       }),
-      execute: async ({ query, low_stock_only }) => {
+      execute: async ({ query, low_stock_only, limit }) => {
+        // Each row costs model tokens (Groq free tier = 8k tokens/min), so default small.
+        const max = limit ?? 15
         let q = supabase
           .from("products")
           .select("sku_code, name, category, stock_qty, min_stock, unit, sell_price, buy_price")
           .order("sku_code")
-          .limit(50)
-        const term = sanitizeSearch(query)
-        if (term) q = q.or(`sku_code.ilike.%${term}%,name.ilike.%${term}%,category.ilike.%${term}%`)
+          .limit(low_stock_only ? 50 : max)
+        for (const f of tokenSearchFilters(query, ["sku_code", "name", "category"])) q = q.or(f)
         const { data, error } = await q
         if (error) throw new Error(error.message)
         const rows = data.map((p) => ({ ...p, low_stock: p.stock_qty <= p.min_stock }))
-        return { products: low_stock_only ? rows.filter((r) => r.low_stock) : rows }
+        const result = low_stock_only ? rows.filter((r) => r.low_stock) : rows
+        return {
+          products: result.slice(0, max),
+          // Tell the model when rows were cut so it narrows the query instead of guessing.
+          truncated: result.length > max || (!low_stock_only && data.length === max),
+        }
       },
     }),
 
@@ -49,8 +56,7 @@ export function createErpTools(supabase: Supabase) {
           .select("id, name, company, email, order_count, total_spend, last_order_at")
           .order("total_spend", { ascending: false })
           .limit(limit ?? 20)
-        const term = sanitizeSearch(query)
-        if (term) q = q.or(`name.ilike.%${term}%,company.ilike.%${term}%,email.ilike.%${term}%`)
+        for (const f of tokenSearchFilters(query, ["name", "company", "email"])) q = q.or(f)
         const { data, error } = await q
         if (error) throw new Error(error.message)
         return { customers: data }
@@ -73,8 +79,8 @@ export function createErpTools(supabase: Supabase) {
           .order("created_at", { ascending: false })
           .limit(limit ?? 10)
         if (status) q = q.eq("status", status)
-        const term = sanitizeSearch(customer_query)
-        if (term) q = q.or(`name.ilike.%${term}%,company.ilike.%${term}%`, { referencedTable: "customers" })
+        for (const f of tokenSearchFilters(customer_query, ["name", "company"]))
+          q = q.or(f, { referencedTable: "customers" })
         const { data, error } = await q
         if (error) throw new Error(error.message)
         return { orders: data }
@@ -93,7 +99,7 @@ export function createErpTools(supabase: Supabase) {
         const { data: product, error: findError } = await supabase
           .from("products")
           .select("id, sku_code, name")
-          .ilike("sku_code", sanitizeSearch(sku_code))
+          .eq("sku_code", sku_code.trim().toUpperCase())
           .maybeSingle()
         if (findError) throw new Error(findError.message)
         if (!product) throw new Error(`No product with SKU ${sku_code}. Use check_inventory to find the right code.`)
@@ -117,12 +123,12 @@ export function createErpTools(supabase: Supabase) {
 
     adjust_stock: tool({
       description:
-        "Correct stock WITHOUT a purchase: stock opname (physical count), typo/input correction, damaged or lost goods. A reason is REQUIRED — if the user didn't give one, ask before calling. Provide EXACTLY ONE of: `set_to` (the user wants stock changed/updated to a target number X, e.g. 'ubah stok jadi 50') or `change` (a signed difference, e.g. -3 for 3 damaged). Rejects results below 0. Use the exact SKU code; call check_inventory first if the product or its current stock is unclear. Never use restock_product for this.",
+        "Correct stock WITHOUT a purchase: stock opname (physical count), typo/input correction, damaged or lost goods. The user sees an approval card and must approve. `reason` is REQUIRED and must come from the user's own words — if they didn't give one, ask before calling; never invent one. Provide EXACTLY ONE of: `set_to` (the user wants stock changed/updated to a target number X, e.g. 'ubah stok jadi 50') or `change` (a signed difference, e.g. -3 for 3 damaged). Rejects results below 0. Use the exact SKU code; call check_inventory first if the product or its current stock is unclear. Never use restock_product for this.",
       inputSchema: z.strictObject({
         sku_code: z.string().min(1).max(32),
         set_to: z.number().int().min(0).max(1_000_000).optional().describe("Target stock level X (>= 0)"),
         change: z.number().int().min(-1_000_000).max(1_000_000).optional().describe("Signed stock difference"),
-        reason: z.string().trim().min(3).max(200).describe("Why the stock is being adjusted"),
+        reason: z.string().trim().min(3).max(200).describe("Why the stock is being adjusted (the user's reason)"),
       }),
       execute: async ({ sku_code, set_to, change, reason }) => {
         if ((set_to === undefined) === (change === undefined)) {
@@ -131,28 +137,27 @@ export function createErpTools(supabase: Supabase) {
         const { data: product, error: findError } = await supabase
           .from("products")
           .select("id, sku_code, name, stock_qty")
-          .ilike("sku_code", sanitizeSearch(sku_code))
+          .eq("sku_code", sku_code.trim().toUpperCase())
           .maybeSingle()
         if (findError) throw new Error(findError.message)
         if (!product) throw new Error(`No product with SKU ${sku_code}. Use check_inventory to find the right code.`)
 
-        // "update stock to X" → delta = X − current_stock (CLAUDE.md stock rules).
-        const delta = set_to !== undefined ? set_to - product.stock_qty : change!
-        if (delta === 0) {
-          return { sku_code: product.sku_code, name: product.name, unchanged: true, stock_qty: product.stock_qty }
-        }
-
+        // "update stock to X": the DB computes X − current under the row lock (CLAUDE.md stock rules),
+        // so a concurrent sale/restock can't make the result differ from X.
         const { data, error } = await supabase.rpc("adjust_stock", {
           p_product_id: product.id,
-          p_delta: delta,
           p_reason: reason,
+          ...(set_to !== undefined ? { p_set_to: set_to } : { p_delta: change }),
         })
         if (error) throw new Error(error.message)
+        if (set_to !== undefined && data.stock_qty === product.stock_qty) {
+          return { sku_code: product.sku_code, name: product.name, unchanged: true, stock_qty: data.stock_qty }
+        }
         return {
           sku_code: data.sku_code,
           name: data.name,
           stock_before: product.stock_qty,
-          change: delta,
+          change: data.stock_qty - product.stock_qty,
           stock_qty: data.stock_qty,
           unit: data.unit,
           reason,
@@ -178,12 +183,9 @@ export function createErpTools(supabase: Supabase) {
       }),
       execute: async ({ customer, items, notes }) => {
         // Resolve customer
-        const term = sanitizeSearch(customer)
-        const { data: customers, error: cErr } = await supabase
-          .from("customers")
-          .select("id, name, company, email")
-          .or(`name.ilike.%${term}%,company.ilike.%${term}%,email.ilike.%${term}%`)
-          .limit(5)
+        let customerQuery = supabase.from("customers").select("id, name, company, email")
+        for (const f of tokenSearchFilters(customer, ["name", "company", "email"])) customerQuery = customerQuery.or(f)
+        const { data: customers, error: cErr } = await customerQuery.limit(5)
         if (cErr) throw new Error(cErr.message)
         if (!customers.length) return { ready: false, error: `No customer matches "${customer}".` }
         const exact = customers.filter(
@@ -197,12 +199,9 @@ export function createErpTools(supabase: Supabase) {
         const resolved: { product_id: string; qty: number }[] = []
         const unresolved: { product: string; candidates: { sku_code: string; name: string }[] }[] = []
         for (const it of items) {
-          const t = sanitizeSearch(it.product)
-          const { data: matches, error } = await supabase
-            .from("products")
-            .select("id, sku_code, name")
-            .or(`sku_code.ilike.${t},name.ilike.%${t}%,sku_code.ilike.%${t}%`)
-            .limit(5)
+          let productQuery = supabase.from("products").select("id, sku_code, name")
+          for (const f of tokenSearchFilters(it.product, ["sku_code", "name"])) productQuery = productQuery.or(f)
+          const { data: matches, error } = await productQuery.limit(5)
           if (error) throw new Error(error.message)
           const bySku = matches.find((m) => m.sku_code.toLowerCase() === it.product.toLowerCase())
           const pick = bySku ?? (matches.length === 1 ? matches[0] : undefined)
@@ -258,6 +257,32 @@ export function createErpTools(supabase: Supabase) {
           subtotal: number
           tax: number
           total: number
+        }
+      },
+    }),
+
+    cancel_order: tool({
+      description:
+        "Cancel a sales order by its order number (e.g. from get_orders). Only pending or paid orders can be cancelled; cancelling returns the stock and voids the invoice. The user sees an approval card and must approve. Use this to undo a wrong order/invoice.",
+      inputSchema: z.strictObject({
+        order_number: z.string().trim().min(1).max(32),
+      }),
+      execute: async ({ order_number }) => {
+        const { data: order, error: findError } = await supabase
+          .from("orders")
+          .select("id, order_number, status, total")
+          .ilike("order_number", order_number.replace(/[\\%_]/g, (c) => "\\" + c))
+          .maybeSingle()
+        if (findError) throw new Error(findError.message)
+        if (!order) throw new Error(`No order ${order_number}. Use get_orders to find the right number.`)
+
+        const { error } = await supabase.rpc("update_order_status", { p_order_id: order.id, p_status: "cancelled" })
+        if (error) throw new Error(error.message)
+        return {
+          order_number: order.order_number,
+          previous_status: order.status,
+          status: "cancelled" as const,
+          total: order.total,
         }
       },
     }),

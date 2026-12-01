@@ -48,8 +48,7 @@ export async function getStockLogs(limit = 200): Promise<StockLog[]> {
 export async function getCustomers(query?: string): Promise<CustomerStats[]> {
   const supabase = await createClient()
   let q = supabase.from("customer_stats").select("*").order("total_spend", { ascending: false })
-  const term = sanitizeSearch(query)
-  if (term) q = q.or(`name.ilike.%${term}%,email.ilike.%${term}%,company.ilike.%${term}%`)
+  for (const f of tokenSearchFilters(query, ["name", "email", "company"])) q = q.or(f)
   const { data, error } = await q
   if (error) throw new Error(error.message)
   return data as CustomerStats[]
@@ -108,6 +107,19 @@ export async function getOrderDetail(supabase: Supabase, orderId: string) {
 /** Strip characters that would break a PostgREST `or()` filter expression. */
 export function sanitizeSearch(input?: string | null) {
   return (input ?? "").replace(/[%,()*\\:"']/g, " ").trim().slice(0, 80)
+}
+
+/**
+ * Multi-word search: returns one PostgREST `or()` expression per word. Chain them with
+ * `q = q.or(f)` for each — PostgREST ANDs separate `or()` calls, so every word must match
+ * at least one column ("kopi gayo" finds "Kopi Arabika Gayo 1kg"). Max 6 words.
+ */
+export function tokenSearchFilters(input: string | null | undefined, columns: string[]): string[] {
+  return sanitizeSearch(input)
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 6)
+    .map((t) => columns.map((c) => `${c}.ilike.%${t}%`).join(","))
 }
 
 // ---------------------------------------------------------------------------

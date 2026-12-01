@@ -34,6 +34,8 @@ export async function signIn(_: AuthState, formData: FormData): Promise<AuthStat
 
 export async function signOut() {
   const supabase = await createClient()
-  await supabase.auth.signOut()
+  // "local": only this browser signs out. The default ("global") revokes every session of the
+  // account, which silently logged other tabs/browsers out and surfaced as "Unauthorized" in chat.
+  await supabase.auth.signOut({ scope: "local" })
   redirect("/login")
 }

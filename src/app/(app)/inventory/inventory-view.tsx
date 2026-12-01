@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { History, MoreHorizontal, PackagePlus, Pencil } from "lucide-react"
+import { History, MoreHorizontal, PackagePlus, Pencil, SlidersHorizontal } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -18,7 +18,7 @@ import { columnHelper } from "@/components/data-table/features"
 import { useDataTable } from "@/components/data-table/use-data-table"
 import { formatDate, formatIDR, formatNumber } from "@/lib/format"
 import type { Product, StockLog } from "@/lib/types"
-import { ProductDialog, RestockDialog } from "./product-dialog"
+import { AdjustStockDialog, ProductDialog, RestockDialog } from "./product-dialog"
 
 type StockStatus = "In stock" | "Low stock" | "Out of stock"
 
@@ -48,6 +48,7 @@ export function StockBadge({ product }: { product: Product }) {
 type RowActions = {
   onEdit: (p: Product) => void
   onRestock: (p: Product) => void
+  onAdjust: (p: Product) => void
   onHistory: (p: Product) => void
 }
 
@@ -89,7 +90,11 @@ function productColumns(actions: RowActions) {
       sortFn: "basic",
     }),
     ph.accessor("min_stock", {
-      header: ({ column }) => <DataTableColumnHeader column={column} title="Min" />,
+      header: ({ column }) => (
+        <span title="Minimum stock (reorder level): a product shows “Low stock” when on hand is at or below this number">
+          <DataTableColumnHeader column={column} title="Min stock" />
+        </span>
+      ),
       cell: ({ getValue }) => <span className="text-muted-foreground">{formatNumber(getValue())}</span>,
       meta: { numeric: true },
       sortFn: "basic",
@@ -120,6 +125,10 @@ function productColumns(actions: RowActions) {
               <DropdownMenuItem onSelect={() => actions.onRestock(row.original)}>
                 <PackagePlus />
                 Restock
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => actions.onAdjust(row.original)}>
+                <SlidersHorizontal />
+                Adjust stock
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => actions.onEdit(row.original)}>
                 <Pencil />
@@ -198,6 +207,7 @@ export function InventoryView({ products, logs }: { products: Product[]; logs: S
   const [view, setView] = useState<"stock" | "logs">("stock")
   const [editing, setEditing] = useState<Product | null>(null)
   const [restocking, setRestocking] = useState<Product | null>(null)
+  const [adjusting, setAdjusting] = useState<Product | null>(null)
 
   const logTable = useDataTable({
     data: logs,
@@ -212,6 +222,7 @@ export function InventoryView({ products, logs }: { products: Product[]; logs: S
     productColumns({
       onEdit: setEditing,
       onRestock: setRestocking,
+      onAdjust: setAdjusting,
       onHistory: (p) => {
         logTable.setGlobalFilter(p.sku_code)
         setView("logs")
@@ -281,6 +292,11 @@ export function InventoryView({ products, logs }: { products: Product[]; logs: S
         product={restocking}
         open={Boolean(restocking)}
         onOpenChange={(o) => !o && setRestocking(null)}
+      />
+      <AdjustStockDialog
+        product={adjusting}
+        open={Boolean(adjusting)}
+        onOpenChange={(o) => !o && setAdjusting(null)}
       />
     </div>
   )

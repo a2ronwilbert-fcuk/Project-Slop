@@ -22,7 +22,7 @@ const SUGGESTIONS = [
 ]
 
 /** Tools whose success changes data shown on the current page. */
-const MUTATING_TOOLS = new Set(["tool-restock_product", "tool-confirm_invoice"])
+const MUTATING_TOOLS = new Set(["tool-restock_product", "tool-adjust_stock", "tool-confirm_invoice"])
 
 export function AgentDrawer() {
   const router = useRouter()
@@ -237,6 +237,7 @@ const TOOL_LABEL: Record<string, { running: string; failed: string }> = {
   "tool-get_customer_spending": { running: "Looking up customers…", failed: "Customer lookup failed" },
   "tool-get_orders": { running: "Fetching orders…", failed: "Order lookup failed" },
   "tool-restock_product": { running: "Restocking…", failed: "Restock failed" },
+  "tool-adjust_stock": { running: "Adjusting stock…", failed: "Adjustment failed" },
   "tool-prepare_invoice": { running: "Preparing invoice draft…", failed: "Draft failed" },
 }
 
@@ -282,6 +283,20 @@ function PartView({ part, onApproval }: { part: Part; onApproval: ApprovalFn }) 
             detail={`+${part.output.added} → ${part.output.stock_qty} ${part.output.unit}`}
           />
         )
+      break
+
+    case "tool-adjust_stock":
+      if (part.state === "output-available") {
+        const o = part.output
+        if ("unchanged" in o)
+          return <ToolLine label={`${o.sku_code} already at ${o.stock_qty}`} detail="No adjustment needed" />
+        return (
+          <ToolLine
+            label={`Adjusted ${o.sku_code}`}
+            detail={`${o.stock_before} → ${o.stock_qty} ${o.unit} (${o.change > 0 ? "+" : ""}${o.change}) · ${o.reason}`}
+          />
+        )
+      }
       break
 
     case "tool-prepare_invoice":

@@ -23,12 +23,12 @@ export async function updateOrderStatus(orderId: string, status: string) {
   if (!parsed.success) return { ok: false as const, error: "Invalid status" }
 
   const supabase = await authedClient()
-  const { error } = await supabase.from("orders").update({ status: parsed.data.status }).eq("id", orderId)
+  // Atomic in the DB: validates the transition, returns stock on cancel, syncs the invoice.
+  const { error } = await supabase.rpc("update_order_status", {
+    p_order_id: parsed.data.orderId,
+    p_status: parsed.data.status,
+  })
   if (error) return { ok: false as const, error: error.message }
-
-  // Keep the invoice in sync with the order lifecycle.
-  const invoiceStatus = status === "cancelled" ? "void" : ["paid", "shipped", "completed"].includes(status) ? "paid" : "unpaid"
-  await supabase.from("invoices").update({ status: invoiceStatus }).eq("order_id", orderId)
 
   refresh()
   return { ok: true as const }

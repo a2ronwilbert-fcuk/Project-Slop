@@ -83,9 +83,9 @@ export function createErpTools(supabase: Supabase) {
 
     restock_product: tool({
       description:
-        "Add stock to a product (goods received). Writes an audit entry to stock_logs. Use the exact SKU code; call check_inventory first if unsure.",
-      inputSchema: z.object({
-        sku_code: z.string(),
+        "Add INCOMING PURCHASE stock to a product (goods received from a supplier). qty must be > 0. NEVER use this to correct, set or reduce stock — use adjust_stock for opname, typo corrections, damaged or lost goods, and 'change/update stock to X'. Writes an audit entry to stock_logs. Use the exact SKU code; call check_inventory first if unsure.",
+      inputSchema: z.strictObject({
+        sku_code: z.string().min(1).max(32),
         qty: z.number().int().positive().max(1_000_000),
         note: z.string().max(200).optional(),
       }),
@@ -110,6 +110,52 @@ export function createErpTools(supabase: Supabase) {
           added: qty,
           stock_qty: data.stock_qty,
           unit: data.unit,
+          below_minimum: data.stock_qty <= data.min_stock,
+        }
+      },
+    }),
+
+    adjust_stock: tool({
+      description:
+        "Correct stock WITHOUT a purchase: stock opname (physical count), typo/input correction, damaged or lost goods. A reason is REQUIRED — if the user didn't give one, ask before calling. Provide EXACTLY ONE of: `set_to` (the user wants stock changed/updated to a target number X, e.g. 'ubah stok jadi 50') or `change` (a signed difference, e.g. -3 for 3 damaged). Rejects results below 0. Use the exact SKU code; call check_inventory first if the product or its current stock is unclear. Never use restock_product for this.",
+      inputSchema: z.strictObject({
+        sku_code: z.string().min(1).max(32),
+        set_to: z.number().int().min(0).max(1_000_000).optional().describe("Target stock level X (>= 0)"),
+        change: z.number().int().min(-1_000_000).max(1_000_000).optional().describe("Signed stock difference"),
+        reason: z.string().trim().min(3).max(200).describe("Why the stock is being adjusted"),
+      }),
+      execute: async ({ sku_code, set_to, change, reason }) => {
+        if ((set_to === undefined) === (change === undefined)) {
+          throw new Error("Provide exactly one of set_to or change.")
+        }
+        const { data: product, error: findError } = await supabase
+          .from("products")
+          .select("id, sku_code, name, stock_qty")
+          .ilike("sku_code", sanitizeSearch(sku_code))
+          .maybeSingle()
+        if (findError) throw new Error(findError.message)
+        if (!product) throw new Error(`No product with SKU ${sku_code}. Use check_inventory to find the right code.`)
+
+        // "update stock to X" → delta = X − current_stock (CLAUDE.md stock rules).
+        const delta = set_to !== undefined ? set_to - product.stock_qty : change!
+        if (delta === 0) {
+          return { sku_code: product.sku_code, name: product.name, unchanged: true, stock_qty: product.stock_qty }
+        }
+
+        const { data, error } = await supabase.rpc("adjust_stock", {
+          p_product_id: product.id,
+          p_delta: delta,
+          p_reason: reason,
+        })
+        if (error) throw new Error(error.message)
+        return {
+          sku_code: data.sku_code,
+          name: data.name,
+          stock_before: product.stock_qty,
+          change: delta,
+          stock_qty: data.stock_qty,
+          unit: data.unit,
+          reason,
           below_minimum: data.stock_qty <= data.min_stock,
         }
       },

@@ -18,7 +18,7 @@ import { columnHelper } from "@/components/data-table/features"
 import { useDataTable } from "@/components/data-table/use-data-table"
 import { openAgent } from "@/components/agent/agent-events"
 import { formatDate, formatIDR } from "@/lib/format"
-import { ORDER_STATUSES, type OrderRow, type OrderStatus } from "@/lib/types"
+import { ORDER_STATUSES, ORDER_TRANSITIONS, type OrderRow, type OrderStatus } from "@/lib/types"
 import { generateInvoicePdf, updateOrderStatus } from "./actions"
 import { OrderStatusBadge } from "./status-badge"
 
@@ -59,7 +59,12 @@ function StatusMenu({ order }: { order: OrderRow }) {
         <DropdownMenuLabel className="text-xs text-muted-foreground">Set status</DropdownMenuLabel>
         <DropdownMenuSeparator />
         {ORDER_STATUSES.map((s) => (
-          <DropdownMenuItem key={s} onSelect={() => set(s)} className="capitalize">
+          <DropdownMenuItem
+            key={s}
+            onSelect={() => set(s)}
+            disabled={s !== order.status && !ORDER_TRANSITIONS[order.status].includes(s)}
+            className="capitalize"
+          >
             <OrderStatusBadge status={s} className="border-0 px-0" />
             {s === order.status && <Check className="ml-auto" />}
           </DropdownMenuItem>

@@ -44,22 +44,9 @@ export async function saveProduct(input: z.input<typeof productSchema>): Promise
     return { ok: true, message: `Updated ${fields.sku_code}` }
   }
 
-  const { data, error } = await supabase
-    .from("products")
-    .insert({ ...fields, stock_qty: stock_qty ?? 0 })
-    .select("id, stock_qty")
-    .single()
+  // Opening-balance stock_logs entry is written by the products_log_initial_stock DB trigger.
+  const { error } = await supabase.from("products").insert({ ...fields, stock_qty: stock_qty ?? 0 })
   if (error) return { ok: false, error: friendly(error.message) }
-  if (data.stock_qty > 0) {
-    await supabase.from("stock_logs").insert({
-      product_id: data.id,
-      change_qty: data.stock_qty,
-      qty_before: 0,
-      qty_after: data.stock_qty,
-      reason: "initial",
-      note: "Opening balance",
-    })
-  }
   refresh()
   return { ok: true, message: `Created ${fields.sku_code}` }
 }

@@ -29,24 +29,8 @@ export async function signIn(_: AuthState, formData: FormData): Promise<AuthStat
   redirect(safeNext(parsed.data.next))
 }
 
-export async function signUp(_: AuthState, formData: FormData): Promise<AuthState> {
-  const parsed = credentials.safeParse(Object.fromEntries(formData))
-  if (!parsed.success) return { error: parsed.error.issues[0]?.message }
-
-  const supabase = await createClient()
-  const { data, error } = await supabase.auth.signUp({
-    email: parsed.data.email,
-    password: parsed.data.password,
-  })
-  if (error) return { error: error.message }
-  if (data.session) redirect(safeNext(parsed.data.next))
-  return { message: "Check your inbox to confirm your email, then sign in." }
-}
-
-/** Single entry point for the login form: `mode` = "signin" | "signup". */
-export async function authenticate(state: AuthState, formData: FormData): Promise<AuthState> {
-  return formData.get("mode") === "signup" ? signUp(state, formData) : signIn(state, formData)
-}
+// Public sign-up is intentionally NOT offered: RLS grants every authenticated user full access,
+// so accounts must be created by an admin (Supabase Dashboard → Authentication → Users).
 
 export async function signOut() {
   const supabase = await createClient()

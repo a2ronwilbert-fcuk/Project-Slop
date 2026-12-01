@@ -26,6 +26,19 @@
 - All AI tool inputs must use **strict Zod validation** (`z.object({...}).strict()`, bounded
   numbers, `.int()` where applicable, non-empty strings for reasons/identifiers).
 
+- **Stock writes only via RPC.** `products.stock_qty` has no UPDATE grant for `authenticated`;
+  `stock_logs` is read-only for users. Changes go through SECURITY DEFINER RPCs
+  (`restock_product`, `adjust_stock`, `commit_order_and_invoice`, `update_order_status`): lock rows
+  `FOR UPDATE`, reject `< 0`, write `stock_logs`. EXECUTE is granted to `authenticated` only
+  (never `anon`) — the linter's `authenticated_security_definer_function_executable` warnings for
+  these are expected.
+- **Order lifecycle** lives in `update_order_status()` (pending→paid→shipped→completed; cancel from
+  pending/paid returns stock + voids invoice). `ORDER_TRANSITIONS` in `src/lib/types.ts` mirrors it
+  for the UI — change both together. `orders`/`invoices` have no direct UPDATE grant except
+  `orders.notes` and `invoices.pdf_path`.
+- **No public sign-up.** RLS policies are blanket `authenticated`, so accounts are admin-created
+  only. Don't re-add a sign-up flow without first adding a staff allowlist to RLS.
+
 ## Token / Workflow Rules
 - Never scan the whole repo when the target files are known. Open the specific files directly.
 - Log every completed fix in `docs/BACKLOG.md` (move the item to **Done** with date + file refs).
@@ -34,3 +47,9 @@
 
 ## Audit Log
 <!-- /auto-pilot appends a short dated summary of each run here. -->
+- **2026-12-02** — First run. QA was blocked at login (no test credentials), so chat scenarios are
+  untested. Security audit: 2 P0 fixed (open sign-up in code — dashboard toggle still manual;
+  stock_qty/stock_logs directly writable), 2 P1 fixed (added `adjust_stock` tool + RPC; atomic,
+  guarded order status with stock return on cancel). 8 P2 left in backlog. Verified OK: no
+  service-role key in `src/`, `stock_qty >= 0` CHECK, RPC row locks, `customer_stats` is
+  `security_invoker`. DB fixes were verified in rolled-back transactions; build passes.

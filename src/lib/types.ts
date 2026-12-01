@@ -28,6 +28,15 @@ export type CustomerStats = {
 export const ORDER_STATUSES = ["pending", "paid", "shipped", "completed", "cancelled"] as const
 export type OrderStatus = (typeof ORDER_STATUSES)[number]
 
+/** Mirrors public.update_order_status(): the DB is the source of truth, this only drives the menu. */
+export const ORDER_TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> = {
+  pending: ["paid", "cancelled"],
+  paid: ["shipped", "cancelled"],
+  shipped: ["completed"],
+  completed: [],
+  cancelled: [],
+}
+
 export type OrderItem = {
   id: string
   product_id: string

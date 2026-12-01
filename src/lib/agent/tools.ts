@@ -2,8 +2,9 @@ import "server-only"
 import { tool, type InferUITools } from "ai"
 import { z } from "zod"
 import { createClient } from "@/lib/supabase/server"
-import { quoteOrder, sanitizeSearch, tokenSearchFilters } from "@/lib/data"
-import { TAX_RATE } from "@/lib/format"
+import { tokenSearchFilters } from "@/lib/data"
+import { createOrderRpc } from "@/lib/orders"
+import { quickOrderInputSchema, resolveQuickOrder } from "@/lib/quick-order"
 import { ORDER_STATUSES } from "@/lib/types"
 
 type Supabase = Awaited<ReturnType<typeof createClient>>
@@ -74,13 +75,24 @@ export function createErpTools(supabase: Supabase) {
         let q = supabase
           .from("orders")
           .select(
-            "order_number, status, subtotal, tax, total, created_at, customer:customers!inner(name, company), invoice:invoices(invoice_number, status, pdf_path), order_items(sku_code, product_name, qty, line_total)"
+            "order_number, status, subtotal, tax, total, created_at, payment_method, customer:customers(name, company), invoice:invoices(invoice_number, status, pdf_path), order_items(sku_code, product_name, qty, line_total)"
           )
           .order("created_at", { ascending: false })
           .limit(limit ?? 10)
         if (status) q = q.eq("status", status)
-        for (const f of tokenSearchFilters(customer_query, ["name", "company"]))
-          q = q.or(f, { referencedTable: "customers" })
+        const customerFilters = tokenSearchFilters(customer_query, ["name", "company"])
+        if (customerFilters.length) {
+          // Filtering by customer: switch to an inner join so unrelated (and walk-in) orders drop out.
+          q = supabase
+            .from("orders")
+            .select(
+              "order_number, status, subtotal, tax, total, created_at, payment_method, customer:customers!inner(name, company), invoice:invoices(invoice_number, status, pdf_path), order_items(sku_code, product_name, qty, line_total)"
+            )
+            .order("created_at", { ascending: false })
+            .limit(limit ?? 10)
+          if (status) q = q.eq("status", status)
+          for (const f of customerFilters) q = q.or(f, { referencedTable: "customers" })
+        }
         const { data, error } = await q
         if (error) throw new Error(error.message)
         return { orders: data }
@@ -166,98 +178,15 @@ export function createErpTools(supabase: Supabase) {
       },
     }),
 
-    prepare_invoice: tool({
+    quick_create_order: tool({
       description:
-        "Step 1 of invoicing. Resolves the customer and products, checks stock and prices a draft order (PPN 11%). Writes NOTHING. If it returns ready=true, call confirm_invoice with exactly `confirm_input`. If it returns candidates, ask the user to choose.",
-      inputSchema: z.object({
-        customer: z.string().describe("Customer name, company or email"),
-        items: z
-          .array(
-            z.object({
-              product: z.string().describe("SKU code (preferred) or product name"),
-              qty: z.number().int().positive(),
-            })
-          )
-          .min(1),
-        notes: z.string().max(300).optional(),
-      }),
-      execute: async ({ customer, items, notes }) => {
-        // Resolve customer
-        let customerQuery = supabase.from("customers").select("id, name, company, email")
-        for (const f of tokenSearchFilters(customer, ["name", "company", "email"])) customerQuery = customerQuery.or(f)
-        const { data: customers, error: cErr } = await customerQuery.limit(5)
-        if (cErr) throw new Error(cErr.message)
-        if (!customers.length) return { ready: false, error: `No customer matches "${customer}".` }
-        const exact = customers.filter(
-          (c) => [c.name, c.company, c.email].some((v) => v?.toLowerCase() === customer.toLowerCase())
-        )
-        if (customers.length > 1 && exact.length !== 1)
-          return { ready: false, error: "Customer is ambiguous.", customer_candidates: customers }
-        const cust = exact[0] ?? customers[0]
-
-        // Resolve products
-        const resolved: { product_id: string; qty: number }[] = []
-        const unresolved: { product: string; candidates: { sku_code: string; name: string }[] }[] = []
-        for (const it of items) {
-          let productQuery = supabase.from("products").select("id, sku_code, name")
-          for (const f of tokenSearchFilters(it.product, ["sku_code", "name"])) productQuery = productQuery.or(f)
-          const { data: matches, error } = await productQuery.limit(5)
-          if (error) throw new Error(error.message)
-          const bySku = matches.find((m) => m.sku_code.toLowerCase() === it.product.toLowerCase())
-          const pick = bySku ?? (matches.length === 1 ? matches[0] : undefined)
-          if (pick) resolved.push({ product_id: pick.id, qty: it.qty })
-          else unresolved.push({ product: it.product, candidates: matches.map(({ sku_code, name }) => ({ sku_code, name })) })
-        }
-        if (unresolved.length) return { ready: false, error: "Some products could not be resolved.", unresolved }
-
-        const confirm_input = { customer_id: cust.id, items: resolved, notes }
-        const quote = await quoteOrder(supabase, confirm_input)
-        return {
-          ready: quote.ok,
-          problems: quote.problems,
-          customer: quote.customer,
-          lines: quote.lines.map(({ sku_code, name, qty, unit, unit_price, line_total, stock_qty }) => ({
-            sku_code,
-            name,
-            qty,
-            unit,
-            unit_price,
-            line_total,
-            stock_available: stock_qty,
-          })),
-          subtotal: quote.subtotal,
-          tax: quote.tax,
-          total: quote.total,
-          confirm_input: quote.ok ? confirm_input : undefined,
-        }
-      },
-    }),
-
-    confirm_invoice: tool({
-      description:
-        "Step 2 of invoicing. Commits the order + invoice atomically (locks stock, deducts it, logs movements). The user sees a confirmation card and must approve. Only call with the `confirm_input` returned by prepare_invoice.",
-      inputSchema: z.object({
-        customer_id: z.uuid(),
-        items: z.array(z.object({ product_id: z.uuid(), qty: z.number().int().positive() })).min(1),
-        notes: z.string().max(300).optional(),
-      }),
-      execute: async ({ customer_id, items, notes }) => {
-        const { data, error } = await supabase.rpc("commit_order_and_invoice", {
-          p_customer_id: customer_id,
-          p_items: items,
-          p_tax_rate: TAX_RATE,
-          p_notes: notes ?? null,
-        })
-        if (error) throw new Error(error.message)
-        return data as {
-          order_id: string
-          order_number: string
-          invoice_id: string
-          invoice_number: string
-          subtotal: number
-          tax: number
-          total: number
-        }
+        "Create an order + invoice in ONE step. Give product names/SKUs and quantities, the payment method (cash, qris, transfer or tempo — ask the user if they didn't say) and OPTIONALLY a customer name: customers are NOT required, omit `customer` for a walk-in sale. Set pay_now=true when the buyer already paid (cash/QRIS/transfer): the order is then created paid + completed. Prices, stock and customer are resolved and checked on the server; the user sees an approval card and must approve. If a name is ambiguous or stock is short you get the reason back — relay it and ask.",
+      inputSchema: quickOrderInputSchema,
+      execute: async (input) => {
+        const r = await resolveQuickOrder(supabase, input)
+        if (!r.ok) throw new Error(r.message)
+        const order = await createOrderRpc(supabase, r.create)
+        return { ...order, customer: r.customer_label }
       },
     }),
 

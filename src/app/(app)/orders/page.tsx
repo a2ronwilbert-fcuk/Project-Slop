@@ -1,9 +1,10 @@
 import { Suspense } from "react"
 import type { Metadata } from "next"
 import { PageHeader, Stat, TableSkeleton } from "@/components/app/page-header"
-import { getOrders } from "@/lib/data"
+import { getCustomers, getOrders, getProducts } from "@/lib/data"
 import { formatIDR, formatNumber } from "@/lib/format"
-import { OrdersView, NewOrderButton } from "./orders-view"
+import { OrdersView } from "./orders-view"
+import { NewOrderButton } from "./new-order-dialog"
 
 export const metadata: Metadata = { title: "Orders" }
 
@@ -11,12 +12,31 @@ export default function OrdersPage({ searchParams }: PageProps<"/orders">) {
   return (
     <>
       <PageHeader title="Orders" description="Sales orders, fulfilment status and invoices.">
-        <NewOrderButton />
+        <Suspense fallback={null}>
+          <NewOrderActions />
+        </Suspense>
       </PageHeader>
       <Suspense fallback={<TableSkeleton />}>
         <OrdersData searchParams={searchParams} />
       </Suspense>
     </>
+  )
+}
+
+async function NewOrderActions() {
+  const [products, customers] = await Promise.all([getProducts(), getCustomers()])
+  return (
+    <NewOrderButton
+      products={products.map(({ id, sku_code, name, unit, sell_price, stock_qty }) => ({
+        id,
+        sku_code,
+        name,
+        unit,
+        sell_price: Number(sell_price),
+        stock_qty,
+      }))}
+      customers={customers.map(({ id, name, company }) => ({ id, name, company }))}
+    />
   )
 }
 

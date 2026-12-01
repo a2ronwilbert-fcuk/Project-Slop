@@ -1,5 +1,5 @@
 import { Document, Page, StyleSheet, Text, View } from "@react-pdf/renderer"
-import { formatIDR } from "@/lib/format"
+import { formatIDR, WALK_IN_LABEL } from "@/lib/format"
 
 /**
  * Swiss / International Typographic Style invoice:
@@ -14,7 +14,7 @@ export type InvoicePdfData = {
   dueAt: string
   status: string
   seller: { name: string; lines: string[] }
-  customer: { name: string; company: string | null; email: string | null; phone: string | null; address: string | null }
+  customer: { name: string; company: string | null; email: string | null; phone: string | null; address: string | null } | null
   items: { sku_code: string; product_name: string; qty: number; unit_price: number; line_total: number }[]
   subtotal: number
   tax: number
@@ -73,11 +73,11 @@ export function InvoiceDocument({ data }: { data: InvoicePdfData }) {
         <View style={[s.rule, s.row, { paddingTop: 8, marginBottom: 40 }]}>
           <View style={col(6)}>
             <Text style={s.label}>Billed to</Text>
-            <Text style={s.bold}>{data.customer.company ?? data.customer.name}</Text>
-            {data.customer.company && <Text>{data.customer.name}</Text>}
-            {data.customer.address && <Text style={s.muted}>{data.customer.address}</Text>}
-            {data.customer.email && <Text style={s.muted}>{data.customer.email}</Text>}
-            {data.customer.phone && <Text style={s.muted}>{data.customer.phone}</Text>}
+            <Text style={s.bold}>{data.customer ? (data.customer.company ?? data.customer.name) : WALK_IN_LABEL}</Text>
+            {data.customer?.company && <Text>{data.customer.name}</Text>}
+            {data.customer?.address && <Text style={s.muted}>{data.customer.address}</Text>}
+            {data.customer?.email && <Text style={s.muted}>{data.customer.email}</Text>}
+            {data.customer?.phone && <Text style={s.muted}>{data.customer.phone}</Text>}
           </View>
           <View style={col(2)}>
             <Text style={s.label}>Issued</Text>

@@ -12,8 +12,8 @@ import type { ErpUIMessage } from "@/lib/agent/types"
 import { formatIDR } from "@/lib/format"
 import { AGENT_OPEN_EVENT } from "./agent-events"
 import { Markdown } from "./markdown"
-import { StockApprovalCard, CancelOrderCard } from "./approval-cards"
-import { InvoiceCommittedCard, InvoiceConfirmCard } from "./invoice-confirm-card"
+import { StockApprovalCard, CancelOrderCard, QuickOrderCard } from "./approval-cards"
+import { InvoiceCommittedCard } from "./invoice-confirm-card"
 
 const SUGGESTIONS = [
   "Which products are below minimum stock?",
@@ -23,7 +23,7 @@ const SUGGESTIONS = [
 ]
 
 /** Tools whose success changes data shown on the current page. */
-const MUTATING_TOOLS = new Set(["tool-restock_product", "tool-adjust_stock", "tool-confirm_invoice", "tool-cancel_order"])
+const MUTATING_TOOLS = new Set(["tool-restock_product", "tool-adjust_stock", "tool-quick_create_order", "tool-cancel_order"])
 
 export function AgentDrawer() {
   const router = useRouter()
@@ -250,7 +250,7 @@ const TOOL_LABEL: Record<string, { running: string; failed: string }> = {
   "tool-restock_product": { running: "Restocking…", failed: "Restock failed" },
   "tool-adjust_stock": { running: "Adjusting stock…", failed: "Adjustment failed" },
   "tool-cancel_order": { running: "Cancelling order…", failed: "Cancellation failed" },
-  "tool-prepare_invoice": { running: "Preparing invoice draft…", failed: "Draft failed" },
+  "tool-quick_create_order": { running: "Creating order…", failed: "Order failed" },
 }
 
 function PartView({ part, onApproval }: { part: Part; onApproval: ApprovalFn }) {
@@ -258,34 +258,23 @@ function PartView({ part, onApproval }: { part: Part; onApproval: ApprovalFn }) 
     case "text":
       return part.text ? <Markdown text={part.text} /> : null
 
-    case "tool-confirm_invoice":
-      switch (part.state) {
-        case "input-streaming":
-          return <ToolLine running label="Preparing confirmation" />
-        case "input-available":
-          return <ToolLine running label="Waiting for approval" />
-        case "approval-requested":
-          return (
-            <InvoiceConfirmCard
-              input={part.input}
-              onApprove={() => onApproval({ id: part.approval.id, approved: true })}
-              onDeny={() => onApproval({ id: part.approval.id, approved: false, reason: "User cancelled" })}
-            />
-          )
-        case "approval-responded":
-          return part.approval.approved ? (
-            <ToolLine running label="Committing order & invoice" />
-          ) : (
-            <ToolLine icon="denied" label="Invoice cancelled" />
-          )
-        case "output-available":
-          return <InvoiceCommittedCard result={part.output} />
-        case "output-denied":
-          return <ToolLine icon="denied" label="Invoice cancelled — nothing was written" />
-        case "output-error":
-          return <ToolLine icon="error" label="Commit failed" detail={part.errorText} />
-      }
-      return null
+    case "tool-quick_create_order": {
+      const input = part.state === "approval-requested" ? part.input : undefined
+      return (
+        <WriteTool
+          part={part}
+          onApproval={onApproval}
+          verb={{
+            running: "Menyiapkan order…",
+            committing: "Membuat order & invoice…",
+            denied: "Order dibatalkan — nothing was written",
+            failed: "Order failed",
+          }}
+          card={(approve, deny) => input && <QuickOrderCard input={input} onApprove={approve} onDeny={deny} />}
+          done={part.state === "output-available" ? <InvoiceCommittedCard result={part.output} /> : null}
+        />
+      )
+    }
 
     case "tool-restock_product": {
       const input = part.state === "approval-requested" ? part.input : undefined
@@ -359,17 +348,6 @@ function PartView({ part, onApproval }: { part: Part; onApproval: ApprovalFn }) 
       )
     }
 
-    case "tool-prepare_invoice":
-      if (part.state === "output-available") {
-        const o = part.output
-        return o.ready ? (
-          <ToolLine label="Prepared invoice draft" detail={`${o.lines?.length ?? 0} lines · ${formatIDR(o.total)}`} />
-        ) : (
-          <ToolLine icon="error" label="Draft needs attention" detail={o.error ?? o.problems?.join(" ")} />
-        )
-      }
-      break
-
     case "tool-check_inventory":
       if (part.state === "output-available")
         return <ToolLine label="Checked inventory" detail={`${part.output.products.length} products`} />
@@ -399,7 +377,7 @@ function PartView({ part, onApproval }: { part: Part; onApproval: ApprovalFn }) 
 
 type WritePart = { state: string; approval?: { id: string }; errorText?: string }
 
-/** Approval lifecycle shared by the stock / cancel write tools (confirm_invoice has its own cards). */
+/** Approval lifecycle shared by every write tool (stock, cancel, quick order). */
 function WriteTool({
   part,
   onApproval,
@@ -409,7 +387,7 @@ function WriteTool({
 }: {
   part: WritePart
   onApproval: ApprovalFn
-  verb: { running: string; denied: string; failed: string }
+  verb: { running: string; committing?: string; denied: string; failed: string }
   card: (approve: () => void, deny: () => void) => React.ReactNode
   done: React.ReactNode
 }) {
@@ -425,7 +403,7 @@ function WriteTool({
       )
     }
     case "approval-responded":
-      return <ToolLine running label={verb.running} />
+      return <ToolLine running label={verb.committing ?? verb.running} />
     case "output-available":
       return done
     case "output-denied":

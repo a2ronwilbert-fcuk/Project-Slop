@@ -17,19 +17,10 @@ import { DataTableToolbar } from "@/components/data-table/data-table-toolbar"
 import { columnHelper } from "@/components/data-table/features"
 import { useDataTable } from "@/components/data-table/use-data-table"
 import { openAgent } from "@/components/agent/agent-events"
-import { formatDate, formatIDR } from "@/lib/format"
-import { ORDER_STATUSES, ORDER_TRANSITIONS, type OrderRow, type OrderStatus } from "@/lib/types"
+import { formatDate, formatIDR, WALK_IN_LABEL } from "@/lib/format"
+import { ORDER_STATUSES, ORDER_TRANSITIONS, PAYMENT_LABELS, type OrderRow, type OrderStatus } from "@/lib/types"
 import { generateInvoicePdf, updateOrderStatus } from "./actions"
 import { OrderStatusBadge } from "./status-badge"
-
-export function NewOrderButton() {
-  return (
-    <Button size="sm" onClick={() => openAgent("Create an order and invoice for ")}>
-      <Sparkles />
-      New order
-    </Button>
-  )
-}
 
 function StatusMenu({ order }: { order: OrderRow }) {
   const [pending, startTransition] = useTransition()
@@ -116,12 +107,12 @@ const columns = h.columns([
     sortFn: "datetime",
     enableGlobalFilter: false,
   }),
-  h.accessor((o) => o.customer?.company ?? o.customer?.name ?? "—", {
+  h.accessor((o) => o.customer?.company ?? o.customer?.name ?? WALK_IN_LABEL, {
     id: "customer",
     header: ({ column }) => <DataTableColumnHeader column={column} title="Customer" />,
     cell: ({ row }) => (
       <div className="min-w-0">
-        <div className="truncate font-medium">{row.original.customer?.company ?? row.original.customer?.name}</div>
+        <div className="truncate font-medium">{row.original.customer?.company ?? row.original.customer?.name ?? WALK_IN_LABEL}</div>
         {row.original.customer?.company && (
           <div className="truncate text-xs text-muted-foreground">{row.original.customer.name}</div>
         )}
@@ -129,6 +120,12 @@ const columns = h.columns([
     ),
     filterFn: "oneOf",
     sortFn: "text",
+  }),
+  h.accessor((o) => (o.payment_method ? PAYMENT_LABELS[o.payment_method] : "—"), {
+    id: "payment",
+    header: "Payment",
+    cell: ({ getValue }) => <span className="text-muted-foreground">{getValue()}</span>,
+    enableSorting: false,
   }),
   h.accessor("item_count", {
     header: "Items",

@@ -8,6 +8,7 @@ import {
 } from "ai"
 import { createClient } from "@/lib/supabase/server"
 import { createErpTools } from "@/lib/agent/tools"
+import { resolveQuickOrder } from "@/lib/quick-order"
 import type { ErpUIMessage } from "@/lib/agent/types"
 
 export const maxDuration = 60
@@ -22,19 +23,17 @@ Tools:
 - restock_product: ONLY for incoming purchase stock (goods received), qty > 0. Use the exact SKU code. Never use it to correct or set stock.
 - adjust_stock: stock opname, typo/input correction, damaged or lost goods. A reason is mandatory and must be the user's own — ask for it if missing, never make one up. When the user says "update/change stock to X" ("ubah stok jadi X"), pass set_to=X (the system computes X − current stock); never treat X as an amount to add. Stock can never go below 0; if a request would, explain and do not retry with other numbers.
 - cancel_order: undoes a wrong order (pending/paid only; returns stock, voids the invoice). Use the order number from get_orders. If unsure which order, ask.
-- restock_product, adjust_stock, cancel_order and confirm_invoice each show the user an approval card; nothing is written until they approve. Don't ask for confirmation in text as well.
+- restock_product, adjust_stock, cancel_order and quick_create_order each show the user an approval card; nothing is written until they approve. Don't ask for confirmation in text as well.
 - If the product or the number is ambiguous (e.g. just "jadi 50" with no product, or a misspelled name matching several products), ask a short clarifying question before calling any stock tool. Negative quantities are never valid for restock_product.
-- Invoicing is ALWAYS two steps:
-  1. prepare_invoice — resolves the customer and products and prices a draft. Writes nothing.
-  2. confirm_invoice — call it with exactly the \`confirm_input\` from prepare_invoice. The user sees a confirmation card and must approve before anything is written.
-  Never call confirm_invoice without a successful prepare_invoice in this conversation. If prepare_invoice reports ambiguity, missing products or insufficient stock, explain and ask; do not confirm.
+- Orders: use quick_create_order — ONE call with product names/SKUs + qty + payment_method (cash, qris, transfer or tempo; ask if the user didn't say) and optionally a customer name. A customer is NOT required: omit \`customer\` for a walk-in sale. If the buyer already paid (walk-in cash/QRIS/transfer) set pay_now=true. The user sees an approval card and must approve before anything is written. If the call is rejected, relay the reason (ambiguous name, no stock...) and ask. Don't look things up first with check_inventory unless the request is unclear.
 
 Style:
 - Terse and precise, like a good operations analyst. No filler, no emojis.
 - Currency is Indonesian Rupiah: format as "Rp 1.250.000" (dot thousands separator, no decimals).
 - Always cite SKU codes in backticks, e.g. \`BRG-ARB-001\`.
 - Use compact markdown tables for lists of more than three items.
-- After confirm_invoice succeeds, state the order and invoice numbers and the total; mention the PDF can be generated from the card or the Orders page.
+- After quick_create_order succeeds, state the order and invoice numbers and the total; mention the PDF can be generated from the card or the Orders page.
+- Keep replies to one or two short sentences after a tool succeeds; never write HTML/XML tags — the UI renders the cards.
 - If the user denies a confirmation, acknowledge briefly and do not retry unless asked.`
 }
 
@@ -83,7 +82,12 @@ export async function POST(req: Request) {
     tools: createErpTools(supabase),
     // Every write tool needs an explicit click; the model can't commit stock or order changes alone.
     toolApproval: {
-      confirm_invoice: "user-approval",
+      // Unresolvable / ambiguous / out-of-stock orders are denied up front with the reason, so the
+      // model can ask the user instead of showing an approval card that can't be confirmed.
+      quick_create_order: async (input) => {
+        const r = await resolveQuickOrder(supabase, input)
+        return r.ok ? "user-approval" : { type: "denied", reason: r.message }
+      },
       restock_product: "user-approval",
       adjust_stock: "user-approval",
       cancel_order: "user-approval",

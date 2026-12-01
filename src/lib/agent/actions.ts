@@ -3,23 +3,28 @@
 import { z } from "zod"
 import { createClient } from "@/lib/supabase/server"
 import { quoteOrder, type Quote } from "@/lib/data"
+import { WALK_IN_LABEL } from "@/lib/format"
+import { quickOrderInputSchema, resolveQuickOrder } from "@/lib/quick-order"
 
-const input = z.object({
-  customer_id: z.uuid(),
-  items: z.array(z.object({ product_id: z.uuid(), qty: z.number().int().positive() })).min(1),
-})
+export type QuickOrderPreview =
+  | { error: string }
+  | { quote: Quote; customer: string; payment_method: string; pay_now: boolean }
 
-/**
- * Re-prices a pending confirm_invoice call from the database so the
- * confirmation card shows authoritative numbers — not what the model said.
- */
-export async function previewInvoice(raw: unknown): Promise<Quote | { error: string }> {
-  const parsed = input.safeParse(raw)
-  if (!parsed.success) return { error: "The agent produced an invalid invoice request." }
+/** Re-resolves + re-prices a pending quick_create_order from the DB so the card shows authoritative numbers. */
+export async function previewQuickOrder(raw: unknown): Promise<QuickOrderPreview> {
+  const parsed = quickOrderInputSchema.safeParse(raw)
+  if (!parsed.success) return { error: "The agent produced an invalid order request." }
   const supabase = await createClient()
   const { data } = await supabase.auth.getUser()
   if (!data.user) return { error: "Not authenticated" }
-  return quoteOrder(supabase, parsed.data)
+  const r = await resolveQuickOrder(supabase, parsed.data)
+  if (!r.ok) return { error: r.message }
+  return {
+    quote: r.quote,
+    customer: r.customer_label ?? WALK_IN_LABEL,
+    payment_method: r.create.payment_method,
+    pay_now: r.create.pay_now ?? false,
+  }
 }
 
 export type StockPreview = { sku_code: string; name: string; stock_qty: number; unit: string } | { error: string }
@@ -82,7 +87,7 @@ export async function previewCancel(orderNumber: unknown): Promise<CancelPreview
     order_number: o.order_number,
     status: o.status,
     total: o.total,
-    customer: o.customer?.company ?? o.customer?.name ?? "Unknown",
+    customer: o.customer?.company ?? o.customer?.name ?? WALK_IN_LABEL,
     invoice_status: inv?.status ?? null,
     lines: o.items,
     cancellable: o.status === "pending" || o.status === "paid",

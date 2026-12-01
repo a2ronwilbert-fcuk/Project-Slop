@@ -28,7 +28,7 @@
 
 - **Stock writes only via RPC.** `products.stock_qty` has no UPDATE grant for `authenticated`;
   `stock_logs` is read-only for users. Changes go through SECURITY DEFINER RPCs
-  (`restock_product`, `adjust_stock`, `commit_order_and_invoice`, `update_order_status`): lock rows
+  (`restock_product`, `adjust_stock`, `create_order`, `update_order_status`): lock rows
   `FOR UPDATE`, reject `< 0`, write `stock_logs`. EXECUTE is granted to `authenticated` only
   (never `anon`) — the linter's `authenticated_security_definer_function_executable` warnings for
   these are expected.
@@ -36,6 +36,10 @@
   pending/paid returns stock + voids invoice). `ORDER_TRANSITIONS` in `src/lib/types.ts` mirrors it
   for the UI — change both together. `orders`/`invoices` have no direct UPDATE grant except
   `orders.notes` and `invoices.pdf_path`.
+- **One order path.** Every order (manual "Buat Order" form and the chat's `quick_create_order`) goes
+  through `create_order()` via `src/lib/orders.ts` (`createOrderRpc`). Customer is optional (NULL =
+  "Customer Umum / Walk-in", `WALK_IN_LABEL`); `payment_method` is cash|qris|transfer|tempo; `pay_now`
+  creates the order `completed` + invoice `paid` (never for tempo). Don't add a second insert path.
 - **No public sign-up.** RLS policies are blanket `authenticated`, so accounts are admin-created
   only. Don't re-add a sign-up flow without first adding a staff allowlist to RLS.
 

@@ -25,6 +25,15 @@ export type CustomerStats = {
   last_order_at: string | null
 }
 
+export const PAYMENT_METHODS = ["cash", "qris", "transfer", "tempo"] as const
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number]
+export const PAYMENT_LABELS: Record<PaymentMethod, string> = {
+  cash: "Cash",
+  qris: "QRIS",
+  transfer: "Transfer",
+  tempo: "Tempo (bayar nanti)",
+}
+
 export const ORDER_STATUSES = ["pending", "paid", "shipped", "completed", "cancelled"] as const
 export type OrderStatus = (typeof ORDER_STATUSES)[number]
 
@@ -66,6 +75,7 @@ export type OrderRow = {
   total: number
   notes: string | null
   created_at: string
+  payment_method: PaymentMethod | null
   customer: { id: string; name: string; company: string | null } | null
   invoice: Invoice | null
   item_count: number

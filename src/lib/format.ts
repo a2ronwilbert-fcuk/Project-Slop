@@ -5,6 +5,9 @@ const idr = new Intl.NumberFormat("id-ID", {
   maximumFractionDigits: 0,
 })
 
+/** Shown wherever an order/invoice has no customer. */
+export const WALK_IN_LABEL = "Customer Umum / Walk-in"
+
 const num = new Intl.NumberFormat("id-ID")
 
 /** Rp 1.250.000 */

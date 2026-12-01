@@ -7,6 +7,7 @@ import { createClient } from "@/lib/supabase/server"
 import { getOrderDetail } from "@/lib/data"
 import { formatDate, TAX_RATE } from "@/lib/format"
 import { ORDER_STATUSES } from "@/lib/types"
+import { createOrderRpc, type CreateOrderInput } from "@/lib/orders"
 import { InvoiceDocument, type InvoicePdfData } from "@/lib/pdf/invoice-document"
 
 async function authedClient() {
@@ -14,6 +15,18 @@ async function authedClient() {
   const { data } = await supabase.auth.getUser()
   if (!data.user) throw new Error("Not authenticated")
   return supabase
+}
+
+/** Manual "Buat Order" form. Same RPC (create_order) as the AI agent. */
+export async function createOrder(input: CreateOrderInput) {
+  const supabase = await authedClient()
+  try {
+    const o = await createOrderRpc(supabase, input)
+    refresh()
+    return { ok: true as const, order: o }
+  } catch (e) {
+    return { ok: false as const, error: e instanceof Error ? e.message : "Could not create the order." }
+  }
 }
 
 export async function updateOrderStatus(orderId: string, status: string) {

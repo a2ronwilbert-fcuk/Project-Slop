@@ -6,7 +6,7 @@ import type { CustomerStats, OrderRow, Product, StockLog } from "@/lib/types"
 type Supabase = Awaited<ReturnType<typeof createClient>>
 
 const ORDER_SELECT = `
-  id, order_number, status, subtotal, tax, total, notes, created_at,
+  id, order_number, status, subtotal, tax, total, notes, created_at, payment_method,
   customer:customers(id, name, company),
   invoice:invoices(id, invoice_number, amount, status, issued_at, due_at, pdf_path),
   order_items(count)
@@ -95,7 +95,7 @@ export async function getOrderDetail(supabase: Supabase, orderId: string) {
       phone: string | null
       company: string | null
       address: string | null
-    }
+    } | null
     invoice:
       | { id: string; invoice_number: string; issued_at: string; due_at: string; status: string; pdf_path: string | null }
       | { id: string; invoice_number: string; issued_at: string; due_at: string; status: string; pdf_path: string | null }[]
@@ -123,12 +123,13 @@ export function tokenSearchFilters(input: string | null | undefined, columns: st
 }
 
 // ---------------------------------------------------------------------------
-// Invoice quoting — shared by the AI agent (prepare_invoice) and the
+// Order quoting — shared by quick_create_order (approval gate, card, write) and the
 // confirmation card. Prices always come from the database, never the model.
 // ---------------------------------------------------------------------------
 
 export type QuoteInput = {
-  customer_id: string
+  /** Omit for a walk-in sale. */
+  customer_id?: string | null
   items: { product_id: string; qty: number }[]
 }
 
@@ -160,14 +161,16 @@ export async function quoteOrder(supabase: Supabase, input: QuoteInput): Promise
   for (const it of input.items) merged.set(it.product_id, (merged.get(it.product_id) ?? 0) + it.qty)
 
   const [{ data: customer }, { data: products }] = await Promise.all([
-    supabase.from("customers").select("id, name, company").eq("id", input.customer_id).maybeSingle(),
+    input.customer_id
+      ? supabase.from("customers").select("id, name, company").eq("id", input.customer_id).maybeSingle()
+      : Promise.resolve({ data: null }),
     supabase
       .from("products")
       .select("id, sku_code, name, unit, sell_price, stock_qty")
       .in("id", [...merged.keys()]),
   ])
 
-  if (!customer) problems.push("Customer not found.")
+  if (input.customer_id && !customer) problems.push("Customer not found.")
 
   const lines: Quote["lines"] = []
   for (const [productId, qty] of merged) {

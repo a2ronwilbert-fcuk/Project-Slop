@@ -3,8 +3,17 @@
 import { useEffect, useState, type ReactNode } from "react"
 import { AlertTriangle, Check, Loader2, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { previewCancel, previewStock, type CancelPreview, type StockPreview } from "@/lib/agent/actions"
+import {
+  previewCancel,
+  previewQuickOrder,
+  previewStock,
+  type CancelPreview,
+  type QuickOrderPreview,
+  type StockPreview,
+} from "@/lib/agent/actions"
 import { formatIDR } from "@/lib/format"
+import { PAYMENT_LABELS, type PaymentMethod } from "@/lib/types"
+import type { QuickOrderInput } from "@/lib/quick-order"
 
 /** Shared frame: title, body, and Cancel / Confirm buttons that lock after one click. */
 function ApprovalShell({
@@ -212,6 +221,90 @@ export function CancelOrderCard({
             ))}
           </ul>
           {!order.cancellable && <Problem>Only pending or paid orders can be cancelled (this one is {order.status}).</Problem>}
+        </>
+      )}
+    </ApprovalShell>
+  )
+}
+
+/** Approval card for quick_create_order. Names, prices and stock are resolved from the DB, not the model. */
+export function QuickOrderCard({
+  input,
+  onApprove,
+  onDeny,
+}: {
+  input: QuickOrderInput
+  onApprove: () => void
+  onDeny: () => void
+}) {
+  const [preview, setPreview] = useState<QuickOrderPreview | null>(null)
+  const inputKey = JSON.stringify(input)
+  useEffect(() => {
+    let cancelled = false
+    previewQuickOrder(JSON.parse(inputKey)).then((p) => !cancelled && setPreview(p))
+    return () => {
+      cancelled = true
+    }
+  }, [inputKey])
+
+  const ok = !!preview && !("error" in preview)
+
+  return (
+    <ApprovalShell
+      title="Confirm order & invoice"
+      note={ok && preview.pay_now ? "Paid + completed immediately. Stock is deducted." : "Stock will be deducted on confirm."}
+      canApprove={ok}
+      onApprove={onApprove}
+      onDeny={onDeny}
+    >
+      {!preview ? (
+        <Loading />
+      ) : "error" in preview ? (
+        <Problem>{preview.error}</Problem>
+      ) : (
+        <>
+          <div className="flex items-start justify-between px-3 pt-3 text-xs">
+            <div>
+              <div className="text-[11px] text-muted-foreground">Bill to</div>
+              <div className="text-sm font-medium">{preview.customer}</div>
+            </div>
+            <div className="text-right">
+              <div className="text-[11px] text-muted-foreground">Payment</div>
+              <div className="font-medium">{PAYMENT_LABELS[preview.payment_method as PaymentMethod]}</div>
+              {preview.pay_now && <div className="text-[10px] tracking-wide text-muted-foreground uppercase">Lunas &amp; selesai</div>}
+            </div>
+          </div>
+          <table className="mt-3 w-full text-xs">
+            <tbody>
+              {preview.quote.lines.map((l) => (
+                <tr key={l.product_id} className="border-y last:border-b-0">
+                  <td className="px-3 py-1.5">
+                    <div className="font-mono text-[11px] text-muted-foreground tabular-nums">{l.sku_code}</div>
+                    <div>{l.name}</div>
+                  </td>
+                  <td className="px-2 py-1.5 text-right align-bottom tabular-nums">{l.qty}</td>
+                  <td className="px-3 py-1.5 text-right align-bottom tabular-nums">
+                    <div className="text-[10px] text-muted-foreground">@ {formatIDR(l.unit_price)}</div>
+                    {formatIDR(l.line_total)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <dl className="space-y-1 border-t px-3 py-2.5 text-xs tabular-nums">
+            <div className="flex justify-between text-muted-foreground">
+              <dt>Subtotal</dt>
+              <dd>{formatIDR(preview.quote.subtotal)}</dd>
+            </div>
+            <div className="flex justify-between text-muted-foreground">
+              <dt>PPN {Math.round(preview.quote.tax_rate * 100)}%</dt>
+              <dd>{formatIDR(preview.quote.tax)}</dd>
+            </div>
+            <div className="flex justify-between pt-1 text-sm font-semibold text-foreground">
+              <dt>Total</dt>
+              <dd>{formatIDR(preview.quote.total)}</dd>
+            </div>
+          </dl>
         </>
       )}
     </ApprovalShell>

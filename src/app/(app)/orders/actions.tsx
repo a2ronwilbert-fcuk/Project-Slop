@@ -1,0 +1,85 @@
+"use server"
+
+import { refresh } from "next/cache"
+import { renderToBuffer } from "@react-pdf/renderer"
+import { z } from "zod"
+import { createClient } from "@/lib/supabase/server"
+import { getOrderDetail } from "@/lib/data"
+import { formatDate, TAX_RATE } from "@/lib/format"
+import { ORDER_STATUSES } from "@/lib/types"
+import { InvoiceDocument, type InvoicePdfData } from "@/lib/pdf/invoice-document"
+
+async function authedClient() {
+  const supabase = await createClient()
+  const { data } = await supabase.auth.getUser()
+  if (!data.user) throw new Error("Not authenticated")
+  return supabase
+}
+
+export async function updateOrderStatus(orderId: string, status: string) {
+  const parsed = z
+    .object({ orderId: z.uuid(), status: z.enum(ORDER_STATUSES) })
+    .safeParse({ orderId, status })
+  if (!parsed.success) return { ok: false as const, error: "Invalid status" }
+
+  const supabase = await authedClient()
+  const { error } = await supabase.from("orders").update({ status: parsed.data.status }).eq("id", orderId)
+  if (error) return { ok: false as const, error: error.message }
+
+  // Keep the invoice in sync with the order lifecycle.
+  const invoiceStatus = status === "cancelled" ? "void" : ["paid", "shipped", "completed"].includes(status) ? "paid" : "unpaid"
+  await supabase.from("invoices").update({ status: invoiceStatus }).eq("order_id", orderId)
+
+  refresh()
+  return { ok: true as const }
+}
+
+/**
+ * Renders the Swiss-grid invoice PDF, stores it in the private `invoices`
+ * bucket and returns a short-lived signed URL.
+ */
+export async function generateInvoicePdf(orderId: string) {
+  if (!z.uuid().safeParse(orderId).success) return { ok: false as const, error: "Invalid order" }
+  const supabase = await authedClient()
+
+  const order = await getOrderDetail(supabase, orderId)
+  const invoice = Array.isArray(order.invoice) ? order.invoice[0] : order.invoice
+  if (!invoice) return { ok: false as const, error: "This order has no invoice." }
+
+  const data: InvoicePdfData = {
+    invoiceNumber: invoice.invoice_number,
+    orderNumber: order.order_number,
+    issuedAt: formatDate(invoice.issued_at),
+    dueAt: formatDate(invoice.due_at),
+    status: invoice.status,
+    seller: {
+      name: process.env.COMPANY_NAME ?? "Ledger Trading Co.",
+      lines: (process.env.COMPANY_ADDRESS ?? "Jl. Sudirman Kav. 52, Jakarta 12190|NPWP 01.234.567.8-901.000").split("|"),
+    },
+    customer: order.customer,
+    items: order.items.map((i) => ({ ...i, unit_price: Number(i.unit_price), line_total: Number(i.line_total) })),
+    subtotal: Number(order.subtotal),
+    tax: Number(order.tax),
+    taxRate: Number(order.subtotal) > 0 ? Number(order.tax) / Number(order.subtotal) : TAX_RATE,
+    total: Number(order.total),
+    notes: order.notes,
+  }
+
+  const buffer = await renderToBuffer(<InvoiceDocument data={data} />)
+  const path = `${new Date(invoice.issued_at).getUTCFullYear()}/${invoice.invoice_number}.pdf`
+
+  const { error: uploadError } = await supabase.storage
+    .from("invoices")
+    .upload(path, buffer, { contentType: "application/pdf", upsert: true })
+  if (uploadError) return { ok: false as const, error: `Upload failed: ${uploadError.message}` }
+
+  await supabase.from("invoices").update({ pdf_path: path }).eq("id", invoice.id)
+
+  const { data: signed, error: signError } = await supabase.storage
+    .from("invoices")
+    .createSignedUrl(path, 60 * 10, { download: false })
+  if (signError) return { ok: false as const, error: signError.message }
+
+  refresh()
+  return { ok: true as const, url: signed.signedUrl, path }
+}

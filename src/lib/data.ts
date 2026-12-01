@@ -1,7 +1,7 @@
 import "server-only"
 import { createClient } from "@/lib/supabase/server"
 import { TAX_RATE } from "@/lib/format"
-import type { CustomerStats, OrderRow, Product, StockLog } from "@/lib/types"
+import type { CustomerStats, OrderEvent, OrderRow, Product, StockLog } from "@/lib/types"
 
 type Supabase = Awaited<ReturnType<typeof createClient>>
 
@@ -209,4 +209,24 @@ export async function quoteOrder(supabase: Supabase, input: QuoteInput): Promise
     total: subtotal + tax,
     problems,
   }
+}
+
+/** True when the signed-in user has the owner (atasan) role. */
+export async function getIsOwner(): Promise<boolean> {
+  const supabase = await createClient()
+  const { data, error } = await supabase.rpc("is_owner")
+  if (error) return false
+  return data === true
+}
+
+/** Cancellation / permanent-delete log. RLS returns rows only to owners. */
+export async function getOrderEvents(limit = 200): Promise<OrderEvent[]> {
+  const supabase = await createClient()
+  const { data, error } = await supabase
+    .from("order_events")
+    .select("id, order_id, order_number, event, from_status, reason, actor_email, created_at")
+    .order("created_at", { ascending: false })
+    .limit(limit)
+  if (error) throw new Error(error.message)
+  return data as OrderEvent[]
 }

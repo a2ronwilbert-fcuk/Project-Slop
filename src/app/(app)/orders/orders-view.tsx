@@ -1,7 +1,7 @@
 "use client"
 
-import { useEffect, useTransition } from "react"
-import { Check, FileDown, Loader2, Sparkles } from "lucide-react"
+import { createContext, useContext, useEffect, useState, useTransition } from "react"
+import { Check, FileDown, Loader2, Sparkles, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import {
@@ -19,14 +19,21 @@ import { useDataTable } from "@/components/data-table/use-data-table"
 import { openAgent } from "@/components/agent/agent-events"
 import { formatDate, formatIDR, WALK_IN_LABEL } from "@/lib/format"
 import { ORDER_STATUSES, ORDER_TRANSITIONS, PAYMENT_LABELS, type OrderRow, type OrderStatus } from "@/lib/types"
-import { generateInvoicePdf, updateOrderStatus } from "./actions"
+import { deleteOrderPermanently, generateInvoicePdf, updateOrderStatus } from "./actions"
+import { ReasonDialog } from "./reason-dialog"
 import { OrderStatusBadge } from "./status-badge"
 
+/** Whether the signed-in user is the owner (atasan) — gates the permanent-delete action. */
+const OwnerContext = createContext(false)
+
 function StatusMenu({ order }: { order: OrderRow }) {
+  const isOwner = useContext(OwnerContext)
   const [pending, startTransition] = useTransition()
+  const [dialog, setDialog] = useState<"cancel" | "delete" | null>(null)
 
   function set(status: OrderStatus) {
     if (status === order.status) return
+    if (status === "cancelled") return setDialog("cancel")
     startTransition(async () => {
       const res = await updateOrderStatus(order.id, status)
       if (!res.ok) toast.error(res.error)
@@ -35,33 +42,73 @@ function StatusMenu({ order }: { order: OrderRow }) {
   }
 
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button
-          className="inline-flex items-center gap-1 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
-          disabled={pending}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <OrderStatusBadge status={order.status} />
-          {pending && <Loader2 className="size-3 animate-spin text-muted-foreground" />}
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-40">
-        <DropdownMenuLabel className="text-xs text-muted-foreground">Set status</DropdownMenuLabel>
-        <DropdownMenuSeparator />
-        {ORDER_STATUSES.map((s) => (
-          <DropdownMenuItem
-            key={s}
-            onSelect={() => set(s)}
-            disabled={s !== order.status && !ORDER_TRANSITIONS[order.status].includes(s)}
-            className="capitalize"
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            className="inline-flex items-center gap-1 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+            disabled={pending}
+            onClick={(e) => e.stopPropagation()}
           >
-            <OrderStatusBadge status={s} className="border-0 px-0" />
-            {s === order.status && <Check className="ml-auto" />}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+            <OrderStatusBadge status={order.status} />
+            {pending && <Loader2 className="size-3 animate-spin text-muted-foreground" />}
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="w-44">
+          <DropdownMenuLabel className="text-xs text-muted-foreground">Set status</DropdownMenuLabel>
+          <DropdownMenuSeparator />
+          {ORDER_STATUSES.map((s) => (
+            <DropdownMenuItem
+              key={s}
+              onSelect={() => set(s)}
+              disabled={s !== order.status && !ORDER_TRANSITIONS[order.status].includes(s)}
+              className="capitalize"
+            >
+              <OrderStatusBadge status={s} className="border-0 px-0" />
+              {s === order.status && <Check className="ml-auto" />}
+            </DropdownMenuItem>
+          ))}
+          {isOwner && order.status === "cancelled" && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem variant="destructive" onSelect={() => setDialog("delete")}>
+                <Trash2 />
+                Hapus permanen…
+              </DropdownMenuItem>
+            </>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      <ReasonDialog
+        open={dialog === "cancel"}
+        onOpenChange={(o) => !o && setDialog(null)}
+        title={`Batalkan ${order.order_number}?`}
+        description={
+          order.status === "completed" || order.status === "shipped"
+            ? "Stok dikembalikan dan invoice di-void. Uang cash/QRIS dikembalikan manual. Alasan tercatat dan bisa dilihat atasan."
+            : "Stok dikembalikan dan invoice di-void. Alasan tercatat dan bisa dilihat atasan."
+        }
+        confirmLabel="Batalkan order"
+        onConfirm={async (reason) => {
+          const res = await updateOrderStatus(order.id, "cancelled", reason)
+          if (res.ok) toast.success(`${order.order_number} dibatalkan`)
+          return res
+        }}
+      />
+      <ReasonDialog
+        open={dialog === "delete"}
+        onOpenChange={(o) => !o && setDialog(null)}
+        title={`Hapus permanen ${order.order_number}?`}
+        description="Order, item dan invoice dihapus dan tidak bisa dikembalikan. Salinan lengkapnya tetap disimpan di log atasan."
+        confirmLabel="Hapus permanen"
+        onConfirm={async (reason) => {
+          const res = await deleteOrderPermanently(order.id, reason)
+          if (res.ok) toast.success(`${order.order_number} dihapus permanen`)
+          return res
+        }}
+      />
+    </>
   )
 }
 
@@ -163,7 +210,15 @@ const columns = h.columns([
   }),
 ])
 
-export function OrdersView({ orders, initialQuery }: { orders: OrderRow[]; initialQuery?: string }) {
+export function OrdersView({
+  orders,
+  initialQuery,
+  isOwner = false,
+}: {
+  orders: OrderRow[]
+  initialQuery?: string
+  isOwner?: boolean
+}) {
   const table = useDataTable({
     data: orders,
     columns,
@@ -177,6 +232,7 @@ export function OrdersView({ orders, initialQuery }: { orders: OrderRow[]; initi
   }, [initialQuery, table])
 
   return (
+    <OwnerContext.Provider value={isOwner}>
     <div className="space-y-4 p-6">
       <DataTableToolbar
         table={table}
@@ -203,5 +259,6 @@ export function OrdersView({ orders, initialQuery }: { orders: OrderRow[]; initi
         }
       />
     </div>
+    </OwnerContext.Provider>
   )
 }

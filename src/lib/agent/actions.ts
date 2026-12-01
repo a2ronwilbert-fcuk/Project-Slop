@@ -90,6 +90,6 @@ export async function previewCancel(orderNumber: unknown): Promise<CancelPreview
     customer: o.customer?.company ?? o.customer?.name ?? WALK_IN_LABEL,
     invoice_status: inv?.status ?? null,
     lines: o.items,
-    cancellable: o.status === "pending" || o.status === "paid",
+    cancellable: o.status !== "cancelled",
   }
 }

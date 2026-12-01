@@ -1,10 +1,11 @@
 import { Suspense } from "react"
 import type { Metadata } from "next"
 import { PageHeader, Stat, TableSkeleton } from "@/components/app/page-header"
-import { getCustomers, getOrders, getProducts } from "@/lib/data"
+import { getCustomers, getIsOwner, getOrderEvents, getOrders, getProducts } from "@/lib/data"
 import { formatIDR, formatNumber } from "@/lib/format"
 import { OrdersView } from "./orders-view"
 import { NewOrderButton } from "./new-order-dialog"
+import { OrderEventsButton } from "./order-events"
 
 export const metadata: Metadata = { title: "Orders" }
 
@@ -24,8 +25,11 @@ export default function OrdersPage({ searchParams }: PageProps<"/orders">) {
 }
 
 async function NewOrderActions() {
-  const [products, customers] = await Promise.all([getProducts(), getCustomers()])
+  const [products, customers, isOwner] = await Promise.all([getProducts(), getCustomers(), getIsOwner()])
+  const events = isOwner ? await getOrderEvents() : []
   return (
+    <>
+    {isOwner && <OrderEventsButton events={events} />}
     <NewOrderButton
       products={products.map(({ id, sku_code, name, unit, sell_price, stock_qty }) => ({
         id,
@@ -37,11 +41,12 @@ async function NewOrderActions() {
       }))}
       customers={customers.map(({ id, name, company }) => ({ id, name, company }))}
     />
+    </>
   )
 }
 
 async function OrdersData({ searchParams }: { searchParams: PageProps<"/orders">["searchParams"] }) {
-  const [sp, orders] = await Promise.all([searchParams, getOrders()])
+  const [sp, orders, isOwner] = await Promise.all([searchParams, getOrders(), getIsOwner()])
   const q = typeof sp.q === "string" ? sp.q : ""
 
   const active = orders.filter((o) => o.status !== "cancelled")
@@ -59,7 +64,7 @@ async function OrdersData({ searchParams }: { searchParams: PageProps<"/orders">
         <Stat label="Outstanding" value={formatIDR(outstanding)} hint="unpaid invoices" />
         <Stat label="Ready to ship" value={formatNumber(toShip)} hint="paid, not shipped" />
       </div>
-      <OrdersView orders={orders} initialQuery={q} />
+      <OrdersView orders={orders} initialQuery={q} isOwner={isOwner} />
     </>
   )
 }

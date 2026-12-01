@@ -167,10 +167,12 @@ export function StockApprovalCard({
 /** Approval card for cancel_order. */
 export function CancelOrderCard({
   orderNumber,
+  reason,
   onApprove,
   onDeny,
 }: {
   orderNumber: string
+  reason: string
   onApprove: () => void
   onDeny: () => void
 }) {
@@ -188,7 +190,7 @@ export function CancelOrderCard({
   return (
     <ApprovalShell
       title="Confirm order cancellation"
-      note="Stock is returned and the invoice voided."
+      note="Stock is returned, the invoice voided, the reason recorded."
       canApprove={ok}
       onApprove={onApprove}
       onDeny={onDeny}
@@ -220,7 +222,11 @@ export function CancelOrderCard({
               </li>
             ))}
           </ul>
-          {!order.cancellable && <Problem>Only pending or paid orders can be cancelled (this one is {order.status}).</Problem>}
+          <div className="flex justify-between gap-3 border-t px-3 py-2 text-xs">
+            <span className="text-muted-foreground">Reason</span>
+            <span className="text-right">{reason}</span>
+          </div>
+          {!order.cancellable && <Problem>This order is already cancelled.</Problem>}
         </>
       )}
     </ApprovalShell>

@@ -33,9 +33,12 @@
   (never `anon`) — the linter's `authenticated_security_definer_function_executable` warnings for
   these are expected.
 - **Order lifecycle** lives in `update_order_status()` (pending→paid→shipped→completed; cancel from
-  pending/paid returns stock + voids invoice). `ORDER_TRANSITIONS` in `src/lib/types.ts` mirrors it
+  any non-cancelled status returns stock + voids invoice, REQUIRES a reason and writes `order_events`). `ORDER_TRANSITIONS` in `src/lib/types.ts` mirrors it
   for the UI — change both together. `orders`/`invoices` have no direct UPDATE grant except
-  `orders.notes` and `invoices.pdf_path`.
+  `orders.notes` and `invoices.pdf_path`; no direct INSERT/DELETE on `orders`/`order_items`/`invoices`.
+- **Owner role.** `app_roles` (role `owner`, assigned by SQL only) + `is_owner()`. Only owners read
+  `order_events` (RLS) and may call `delete_order_permanently()` (cancelled orders only; snapshot kept).
+  Never grant roles from the app, and never add a delete path that skips `order_events`.
 - **One order path.** Every order (manual "Buat Order" form and the chat's `quick_create_order`) goes
   through `create_order()` via `src/lib/orders.ts` (`createOrderRpc`). Customer is optional (NULL =
   "Customer Umum / Walk-in", `WALK_IN_LABEL`); `payment_method` is cash|qris|transfer|tempo; `pay_now`

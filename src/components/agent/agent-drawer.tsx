@@ -334,7 +334,9 @@ function PartView({ part, onApproval }: { part: Part; onApproval: ApprovalFn }) 
           onApproval={onApproval}
           verb={{ running: "Cancelling order…", denied: "Cancellation declined — order unchanged", failed: "Cancellation failed" }}
           card={(approve, deny) => (
-            input && <CancelOrderCard orderNumber={input.order_number} onApprove={approve} onDeny={deny} />
+            input && (
+              <CancelOrderCard orderNumber={input.order_number} reason={input.reason} onApprove={approve} onDeny={deny} />
+            )
           )}
           done={
             part.state === "output-available" ? (

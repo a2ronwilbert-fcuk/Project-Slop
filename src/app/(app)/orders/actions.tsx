@@ -29,22 +29,45 @@ export async function createOrder(input: CreateOrderInput) {
   }
 }
 
-export async function updateOrderStatus(orderId: string, status: string) {
+export async function updateOrderStatus(orderId: string, status: string, reason?: string) {
   const parsed = z
-    .object({ orderId: z.uuid(), status: z.enum(ORDER_STATUSES) })
-    .safeParse({ orderId, status })
-  if (!parsed.success) return { ok: false as const, error: "Invalid status" }
+    .strictObject({
+      orderId: z.uuid(),
+      status: z.enum(ORDER_STATUSES),
+      reason: z.string().trim().min(3, "A cancellation reason is required").max(300).optional(),
+    })
+    .safeParse({ orderId, status, reason })
+  if (!parsed.success) return { ok: false as const, error: parsed.error.issues[0]?.message ?? "Invalid status" }
+  if (parsed.data.status === "cancelled" && !parsed.data.reason)
+    return { ok: false as const, error: "A cancellation reason is required" }
 
   const supabase = await authedClient()
   // Atomic in the DB: validates the transition, returns stock on cancel, syncs the invoice.
   const { error } = await supabase.rpc("update_order_status", {
     p_order_id: parsed.data.orderId,
     p_status: parsed.data.status,
+    p_reason: parsed.data.reason ?? null,
   })
   if (error) return { ok: false as const, error: error.message }
 
   refresh()
   return { ok: true as const }
+}
+
+/** Owner only (enforced in the DB): permanently deletes a cancelled order, keeping a snapshot in order_events. */
+export async function deleteOrderPermanently(orderId: string, reason: string) {
+  const parsed = z
+    .strictObject({ orderId: z.uuid(), reason: z.string().trim().min(3, "A reason is required").max(300) })
+    .safeParse({ orderId, reason })
+  if (!parsed.success) return { ok: false as const, error: parsed.error.issues[0]?.message ?? "Invalid input" }
+  const supabase = await authedClient()
+  const { data, error } = await supabase.rpc("delete_order_permanently", {
+    p_order_id: parsed.data.orderId,
+    p_reason: parsed.data.reason,
+  })
+  if (error) return { ok: false as const, error: error.message }
+  refresh()
+  return { ok: true as const, order_number: data as string }
 }
 
 /**

@@ -37,12 +37,13 @@ export const PAYMENT_LABELS: Record<PaymentMethod, string> = {
 export const ORDER_STATUSES = ["pending", "paid", "shipped", "completed", "cancelled"] as const
 export type OrderStatus = (typeof ORDER_STATUSES)[number]
 
-/** Mirrors public.update_order_status(): the DB is the source of truth, this only drives the menu. */
+/** Mirrors public.update_order_status(): the DB is the source of truth, this only drives the menu.
+ * Cancelling (from any non-final status) requires a reason and is recorded in order_events. */
 export const ORDER_TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> = {
   pending: ["paid", "cancelled"],
   paid: ["shipped", "cancelled"],
-  shipped: ["completed"],
-  completed: [],
+  shipped: ["completed", "cancelled"],
+  completed: ["cancelled"],
   cancelled: [],
 }
 
@@ -92,4 +93,15 @@ export type StockLog = {
   note: string | null
   created_at: string
   product: { sku_code: string; name: string } | null
+}
+
+export type OrderEvent = {
+  id: string
+  order_id: string | null
+  order_number: string
+  event: "cancelled" | "deleted"
+  from_status: string | null
+  reason: string
+  actor_email: string | null
+  created_at: string
 }

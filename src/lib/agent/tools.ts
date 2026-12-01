@@ -192,11 +192,12 @@ export function createErpTools(supabase: Supabase) {
 
     cancel_order: tool({
       description:
-        "Cancel a sales order by its order number (e.g. from get_orders). Only pending or paid orders can be cancelled; cancelling returns the stock and voids the invoice. The user sees an approval card and must approve. Use this to undo a wrong order/invoice.",
+        "Cancel a sales order by its order number (e.g. from get_orders). Any order that is not already cancelled can be cancelled; cancelling returns the stock, voids the invoice and is recorded for the owner. `reason` is REQUIRED and must be the user's own words — ask if missing, never invent one. The user sees an approval card and must approve. Use this to undo a wrong order/invoice.",
       inputSchema: z.strictObject({
         order_number: z.string().trim().min(1).max(32),
+        reason: z.string().trim().min(3).max(300).describe("Why the order is cancelled (the user's reason)"),
       }),
-      execute: async ({ order_number }) => {
+      execute: async ({ order_number, reason }) => {
         const { data: order, error: findError } = await supabase
           .from("orders")
           .select("id, order_number, status, total")
@@ -205,7 +206,11 @@ export function createErpTools(supabase: Supabase) {
         if (findError) throw new Error(findError.message)
         if (!order) throw new Error(`No order ${order_number}. Use get_orders to find the right number.`)
 
-        const { error } = await supabase.rpc("update_order_status", { p_order_id: order.id, p_status: "cancelled" })
+        const { error } = await supabase.rpc("update_order_status", {
+          p_order_id: order.id,
+          p_status: "cancelled",
+          p_reason: reason,
+        })
         if (error) throw new Error(error.message)
         return {
           order_number: order.order_number,

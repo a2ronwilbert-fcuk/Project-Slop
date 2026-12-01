@@ -6,19 +6,22 @@ Act as the **Tech Lead** for this ERP project. Follow `CLAUDE.md` (stock rules, 
 token rules) throughout. Extra focus from the user (optional): $ARGUMENTS
 
 ## 1. Audit (parallel)
-Launch both subagents in a single message so they run concurrently:
+Launch all three subagents in a single message so they run concurrently:
 - `qa-scout` — full test plan against `http://localhost:3000`. (If it reports the dev server is
   unreachable, tell the user to run `npm run dev` and continue with the security audit only.)
 - `sec-auditor` — full audit of `src/app/api/**`, Zod tool schemas, `SUPABASE_SERVICE_ROLE_KEY`
   usage, and live RLS.
+- `code-reviewer` — read-only review of the current changes (`git status` / recently modified files
+  under `src/` and Supabase migrations) using its ERP Business-Logic & Symmetry Checklist
+  (reversibility, dirty inputs, data drift).
 
 ## 2. Triage into `docs/BACKLOG.md`
-Merge both reports, de-duplicate, and re-assign priorities using:
+Merge all three reports, de-duplicate, and re-assign priorities using:
 - **P0** — security / RLS / service-key exposure / corrupt or invalid stock writes.
 - **P1** — broken features.
 - **P2** — minor polish.
 
-Write each item under its section as `- [ ] <ID> <title> — <evidence> — source: qa|sec`
+Write each item under its section as `- [ ] <ID> <title> — <evidence> — source: qa|sec|review`
 (IDs like `P0-1`, `P1-2`). Keep existing open items; don't duplicate them.
 
 ## 3. Fix loop — P0 first, then P1 (sequential, one item at a time)

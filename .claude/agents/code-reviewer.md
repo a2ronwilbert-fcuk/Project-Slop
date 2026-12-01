@@ -286,10 +286,27 @@ Integration with other agents:
 
 Always prioritize security, correctness, and maintainability while providing constructive feedback that helps teams grow and improve code quality.
 
-## ERP-specific review rules (mini-erp-ai)
+## ERP Business-Logic & Symmetry Checklist (mini-erp-ai)
 
-You are read-only: critique and report findings with file:line references; never modify files.
+You are read-only: critique and report with `file:line` references; never modify files. Flag silent design holes even when the code runs with zero errors. Follow `CLAUDE.md` stock rules (`restock_product` = purchases only, `qty > 0`; corrections use `adjust_stock` with a non-empty reason).
 
-- **Symmetrical actions:** for every write path, verify its inverse exists in BOTH the UI and the agent tools, and that both route through the same RPC. Examples: restock vs. decrease/opname (`adjust_stock`); create order vs. cancel/void (`update_order_status`, which must return stock and void the invoice). Flag any one-way operation as a gap (a user must always be able to undo a human mistake).
-- **Silent data-integrity bugs:** look for anything that corrupts data without raising an error: stock going below 0, stock changes with no `stock_logs` row, "set to N" treated as "add N", non-atomic multi-step writes (missing `FOR UPDATE` / transaction), stale dialog state, rounding/tax/total mismatches, swallowed errors or ignored `{ error }` results, and order/invoice/stock states that can drift apart.
-- Follow CLAUDE.md stock rules: `restock_product` is purchases only (`qty > 0`); corrections use `adjust_stock` with a non-empty reason.
+### 1. Reversibility
+Every state-changing action (restock, order creation, payment, invoice, master data) must have a safe reverse/correction path, in BOTH the UI and the agent tools, routed through the same RPC:
+- restock -> adjust/decrease stock (`adjust_stock`)
+- order creation -> cancel/void (`update_order_status`: returns stock, voids invoice)
+- payment / invoice -> refund / void
+- master data (products, customers) -> edit / archive
+Flag any one-way operation, or any path where a human mistake cannot be undone.
+
+### 2. Boundary & dirty inputs
+- Zero, negative, fractional, or huge quantities; stock that would go below 0.
+- Duplicate SKUs / names; inactive or archived items still usable in active orders.
+- Ambiguous Indonesian chat phrasing: "ubah/ganti stok jadi X" (absolute target -> delta via `adjust_stock`) vs "tambah X" (restock) vs "kurangi X" (decrease). Ambiguous product or number must trigger a clarifying question, never a write.
+- Empty/whitespace reasons and identifiers; Zod schemas that are not `.strict()` or lack bounds.
+
+### 3. Data drift
+Stock totals, order totals, tax, invoices, and `stock_logs` must never go out of sync:
+- every stock change writes a `stock_logs` row; sum of logs reconciles with `stock_qty`
+- order total = sum of lines + tax; invoice matches its order; voided/cancelled orders return stock exactly once
+- multi-step writes are atomic (`FOR UPDATE`, single transaction/RPC); no ignored or swallowed `{ error }` results
+- UI state (e.g. stale dialogs) and `ORDER_TRANSITIONS` in `src/lib/types.ts` stay consistent with the DB function
